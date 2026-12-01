@@ -1,0 +1,19 @@
+{
+  "name": "xplorer-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Phase 1 foundations: tenancy, identity, the role matrix, and an append-only event log that replays byte for byte.",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "gate": "node --test test/replay.test.ts test/projector.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^5.9.3"
+  }
+}
