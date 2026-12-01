@@ -6,6 +6,7 @@ import type { DocumentRef } from "../domain/evidence.ts";
 import { NO_CONSENT, type Channel, type ConsentState } from "../domain/notification.ts";
 import type { SectorPack } from "../domain/sectorPack.ts";
 import { healthOf, type ConnectorSpec, type Health } from "../domain/connector.ts";
+import { areasByType, type AreaRegistry } from "../domain/area.ts";
 
 export interface Tenant {
   readonly id: string;
@@ -76,6 +77,14 @@ export interface State {
   readonly packs: Readonly<Record<string, SectorPack>>;
   /** Connectors by `tenantId/connectorId`, and what each has delivered. */
   readonly connectors: Readonly<Record<string, ConnectorRun>>;
+  /**
+   * State belonging to the registered areas, by area id.
+   *
+   * Held as `unknown` on purpose: the core keeps it, folds it through the
+   * area that owns it, and never reads inside. An area that needed the core
+   * to understand its shape would be a branch in the core by another name.
+   */
+  readonly areas: Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -102,6 +111,7 @@ export const EMPTY: State = {
   consents: {},
   packs: {},
   connectors: {},
+  areas: {},
 };
 
 /** The key a user is held under: tenant first, so a key cannot collide. */
@@ -130,8 +140,22 @@ export function connectorKey(tenantId: string, connectorId: string): string {
  * build can describe, not fail. The same reducer serves both the forward path
  * and the replay, which is the only reason the two can be compared at all.
  */
-export function apply(state: State, event: StoredEvent): State {
+export function apply(state: State, event: StoredEvent, areas: AreaRegistry = {}): State {
   const payload = event.payload as Record<string, Json | undefined>;
+
+  // An area's own types are folded by the area. The core's switch below never
+  // sees them, which is what lets an area ship without reopening this file.
+  const owners = areasByType(areas).get(event.type);
+  if (owners) {
+    let next = state;
+    for (const id of owners) {
+      const area = areas[id];
+      if (!area) continue;
+      const held = (next.areas[id] ?? area.initial) as never;
+      next = { ...next, areas: { ...next.areas, [id]: area.apply(held, event) } };
+    }
+    return next;
+  }
 
   switch (event.type) {
     case "tenant.created":
@@ -435,8 +459,15 @@ export function apply(state: State, event: StoredEvent): State {
 }
 
 /** Rebuild a state from a log. The whole of what replay means. */
-export function replay(events: Iterable<StoredEvent>): State {
-  let state = EMPTY;
-  for (const event of events) state = apply(state, event);
+export function replay(events: Iterable<StoredEvent>, areas: AreaRegistry = {}): State {
+  let state = seedAreas(areas);
+  for (const event of events) state = apply(state, event, areas);
   return state;
+}
+
+/** An empty state carrying each area's initial value, so a read before any event works. */
+export function seedAreas(areas: AreaRegistry): State {
+  const seeded: Record<string, unknown> = {};
+  for (const [id, area] of Object.entries(areas)) seeded[id] = area.initial;
+  return { ...EMPTY, areas: seeded };
 }

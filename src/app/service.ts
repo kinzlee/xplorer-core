@@ -11,6 +11,7 @@ import {
   type User,
 } from "../replay/projector.ts";
 import { authorize, isRoleId, type FeatureId, type RoleId } from "../domain/roles.ts";
+import type { AreaRegistry } from "../domain/area.ts";
 import { checkDecision, canMove } from "../domain/onboarding.ts";
 import { policyOf, validatePack, packRef, type SectorPack } from "../domain/sectorPack.ts";
 import type { DocumentRef } from "../domain/evidence.ts";
@@ -79,11 +80,15 @@ export class UnknownTenantError extends Error {
  */
 export class Service {
   readonly #store: EventStore;
+  readonly #areas: AreaRegistry;
   #state: State = EMPTY;
 
-  constructor(location = ":memory:", now?: Clock) {
+  constructor(location = ":memory:", now?: Clock, areas: AreaRegistry = {}) {
     this.#store = now ? new EventStore(location, now) : new EventStore(location);
-    this.#state = replay(this.#allEvents());
+    this.#areas = areas;
+    // `replay` seeds each area's initial value before folding, so an empty
+    // log and a full one both come back with every area present.
+    this.#state = replay(this.#allEvents(), areas);
   }
 
   get state(): State {
@@ -105,7 +110,7 @@ export class Service {
   ): StoredEvent {
     if (!authorize(actor.roleId, feature)) throw new NotPermittedError(actor.roleId, feature);
     const event = this.#store.append({ tenantId, actor, type, subject, payload });
-    this.#state = apply(this.#state, event);
+    this.#state = apply(this.#state, event, this.#areas);
     return event;
   }
 
@@ -381,7 +386,35 @@ export class Service {
 
   /** Rebuild the whole state from the log, touching nothing held in memory. */
   replayed(): State {
-    return replay(this.#allEvents());
+    return replay(this.#allEvents(), this.#areas);
+  }
+
+  /**
+   * Append an event belonging to a registered area.
+   *
+   * The one command an area needs, and the reason an area ships without a
+   * handler here: it says which feature it is, which is checked the way every
+   * other command is checked, and what happened. What that means is the area's
+   * business, folded by the area's own reducer.
+   */
+  record(
+    actor: Actor,
+    area: FeatureId,
+    tenantId: string,
+    type: string,
+    subject: { kind: string; id: string },
+    payload: Record<string, Json> = {},
+  ): StoredEvent {
+    this.#requireTenant(tenantId);
+    if (!this.#areas[area]) throw new Error(`no area is registered for ${area}`);
+    return this.#emit(actor, area, tenantId, type, subject, payload);
+  }
+
+  /** The state of one area, as that area holds it. */
+  areaState<S>(area: FeatureId): S {
+    const held = this.#state.areas[area];
+    if (held === undefined) throw new Error(`no area is registered for ${area}`);
+    return held as S;
   }
 
   #allEvents(): readonly StoredEvent[] {

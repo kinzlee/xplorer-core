@@ -6,7 +6,8 @@ onboarding end to end, and an approval that reconstructs from the log alone.
 Phase 3 makes behaviour configuration: sector packs are published, validated,
 versioned, pinned and diffed, and two tenants differ by their pack alone.
 Phase 4 is the integration spine: an outbox read from the log, delivery with
-degraded mode, replay and reconciliation.
+degraded mode, replay and reconciliation. Phase 5 makes areas plug-ins, so a
+new one ships without reopening the core.
 
 Nothing here is a port of the `xplorer-crm-prototype` repository. That
 repository carries no licence, so none of its code is reusable; the 10 roles
@@ -139,13 +140,40 @@ Four properties, each with a test that fails when it is removed:
 
 Removing them fails 2, 1, 2 and 4 tests respectively.
 
+## The Phase 5 gate
+
+**A new area ships without touching the shell.**
+
+An area declares the event types it folds and keeps its own state; the core
+holds that state by area id as `unknown` and never reads inside it. `record`
+is the one command an area needs, and it is authorised the way every other
+command is, because an area's id *is* a feature of the role matrix.
+
+Two tests hold the gate from both sides. `a brand-new area ships from outside
+src entirely` defines a field work-order area inside the test file and runs it
+end to end, which only works if the shell takes areas as data. `the extension
+path names no business area` reads the store, the area plumbing and the
+dispatch block, and fails on a literal naming one — because an area that works
+but is also mentioned in the core is an area the core was reopened for.
+
+`src/areas/customers.ts` and `src/areas/cases.ts` are two real areas built that
+way: merges that keep a duplicate resolvable, and a case machine where a closed
+case stays closed.
+
+**Known debt, found by that guard.** Onboarding, consent and notification were
+built into the core in Phase 2, before areas existed, and still name their
+subjects there. They carry policy an area cannot reach — the pinned pack, the
+maker-checker rule — so they are built-ins rather than an open door, but they
+are the reason the guard covers three files and not five. Moving them behind
+the same seam is the obvious next refactor.
+
 ## Running it
 
 Node 24 or newer, and nothing else. No build step: Node runs the TypeScript
 directly, `node:sqlite` is the database and `node:test` is the runner.
 
 ```sh
-npm test        # 57 tests
+npm test        # 67 tests
 npm run gate    # the Phase 1 gate alone
 npx tsc --noEmit
 ```
@@ -171,6 +199,8 @@ tests need no install.
 | `src/domain/sectorPack.ts` | Packs: the shape, validation, the policy they impose, the diff |
 | `src/domain/connector.ts` | Connectors, degraded mode, and reconciliation |
 | `src/app/dispatcher.ts` | The Phase 4 gate: what is owed, read from the log |
+| `src/domain/area.ts` | The Phase 5 gate: areas as plug-ins, and the registry |
+| `src/areas/customers.ts`, `src/areas/cases.ts` | Two areas built through that seam |
 
 ## Decisions worth knowing
 
