@@ -1,17 +1,14 @@
 import { EventStore, type Clock } from "../store/eventStore.ts";
+import { apply, replay, userKey, EMPTY, type State, type User } from "../replay/projector.ts";
 import {
-  apply,
-  replay,
-  userKey,
+  onboarding,
   applicationKey,
   consentKey,
-  EMPTY,
   type Application,
-  type State,
-  type User,
-} from "../replay/projector.ts";
+  type OnboardingState,
+} from "../areas/onboarding.ts";
 import { authorize, isRoleId, type FeatureId, type RoleId } from "../domain/roles.ts";
-import type { AreaRegistry } from "../domain/area.ts";
+import type { Area, AreaRegistry } from "../domain/area.ts";
 import { checkDecision, canMove } from "../domain/onboarding.ts";
 import { policyOf, validatePack, packRef, type SectorPack } from "../domain/sectorPack.ts";
 import type { DocumentRef } from "../domain/evidence.ts";
@@ -85,10 +82,12 @@ export class Service {
 
   constructor(location = ":memory:", now?: Clock, areas: AreaRegistry = {}) {
     this.#store = now ? new EventStore(location, now) : new EventStore(location);
-    this.#areas = areas;
+    // Onboarding ships with the service because its commands carry policy
+    // that has to agree with its fold. A caller's areas are added to it.
+    this.#areas = { [onboarding.id]: onboarding as Area<never>, ...areas };
     // `replay` seeds each area's initial value before folding, so an empty
     // log and a full one both come back with every area present.
-    this.#state = replay(this.#allEvents(), areas);
+    this.#state = replay(this.#allEvents(), this.#areas);
   }
 
   get state(): State {
@@ -292,7 +291,7 @@ export class Service {
     kind: "transactional" | "marketing" = "transactional",
   ): StoredEvent {
     this.#requireTenant(tenantId);
-    const consent = this.#state.consents[consentKey(tenantId, customerId)] ?? NO_CONSENT;
+    const consent = this.#onboarding().consents[consentKey(tenantId, customerId)] ?? NO_CONSENT;
     const refusal = checkSend(consent, channel, kind);
     const type = refusal ? "notification.suppressed" : "notification.sent";
     const payload: Record<string, Json> = { channel, template, kind };
@@ -369,12 +368,12 @@ export class Service {
   }
 
   applicationOf(tenantId: string, applicationId: string): Application | undefined {
-    return this.#state.applications[applicationKey(tenantId, applicationId)];
+    return this.#onboarding().applications[applicationKey(tenantId, applicationId)];
   }
 
   #requireApplication(tenantId: string, applicationId: string): Application {
     this.#requireTenant(tenantId);
-    const application = this.#state.applications[applicationKey(tenantId, applicationId)];
+    const application = this.#onboarding().applications[applicationKey(tenantId, applicationId)];
     if (!application) throw new Error(`no such application in ${tenantId}: ${applicationId}`);
     return application;
   }
@@ -429,6 +428,17 @@ export class Service {
    */
   #tenantIds(): readonly string[] {
     return this.#store.tenantIds();
+  }
+
+  /**
+   * The onboarding area's state.
+   *
+   * Registered by the service itself rather than by a caller: the commands
+   * below carry policy that has to agree with this fold, so the two ship
+   * together. An area a caller adds is registered by the caller.
+   */
+  #onboarding(): OnboardingState {
+    return (this.#state.areas[onboarding.id] ?? onboarding.initial) as OnboardingState;
   }
 
   #requireTenant(tenantId: string): void {

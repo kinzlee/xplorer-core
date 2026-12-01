@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { Service } from "../src/app/service.ts";
 import { canonical } from "../src/domain/canonical.ts";
 import { replay } from "../src/replay/projector.ts";
+import { registry, type Area } from "../src/domain/area.ts";
+import { onboarding } from "../src/areas/onboarding.ts";
 import { ROLE_IDS } from "../src/domain/roles.ts";
 import type { Actor } from "../src/domain/events.ts";
 import { INSURANCE, INSURANCE_NEXT, BANKING } from "./packs.ts";
@@ -133,7 +135,10 @@ test("replaying a prefix of the log gives the state at that point", () => {
   service.changeUserRole(ADMIN, "t-acme", "u-1", "supervisor");
   const log = service.store.read("t-acme");
 
-  assert.equal(canonical(replay(log.slice(0, 2))), afterTwo);
-  assert.notEqual(canonical(replay(log)), afterTwo);
+  // The service registers onboarding itself, so a replay compared against it
+  // folds through the same areas.
+  const areas = registry(onboarding as Area<never>);
+  assert.equal(canonical(replay(log.slice(0, 2), areas)), afterTwo);
+  assert.notEqual(canonical(replay(log, areas)), afterTwo);
   service.close();
 });

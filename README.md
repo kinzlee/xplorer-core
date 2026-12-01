@@ -160,12 +160,17 @@ but is also mentioned in the core is an area the core was reopened for.
 way: merges that keep a duplicate resolvable, and a case machine where a closed
 case stays closed.
 
-**Known debt, found by that guard.** Onboarding, consent and notification were
-built into the core in Phase 2, before areas existed, and still name their
-subjects there. They carry policy an area cannot reach — the pinned pack, the
-maker-checker rule — so they are built-ins rather than an open door, but they
-are the reason the guard covers three files and not five. Moving them behind
-the same seam is the obvious next refactor.
+**The debt that guard found is paid.** Onboarding, consent and notification
+were built into the core in Phase 2, before areas existed. They now fold in
+`src/areas/onboarding.ts` like any other area, and the core reducer went from
+19 cases to 10. The guard covers the store, the reducer and the area plumbing,
+and `onboarding folds through the same seam as any other area` fails if it
+ever goes back.
+
+`service.ts` is deliberately not on that list. Its onboarding, consent and
+connector commands name their own event types because they carry policy an
+area cannot reach: the tenant's pinned pack, the maker-checker rule, the
+consent gate. Folding is area-blind; deciding is not.
 
 ## Running it
 
@@ -201,6 +206,7 @@ tests need no install.
 | `src/app/dispatcher.ts` | The Phase 4 gate: what is owed, read from the log |
 | `src/domain/area.ts` | The Phase 5 gate: areas as plug-ins, and the registry |
 | `src/areas/customers.ts`, `src/areas/cases.ts` | Two areas built through that seam |
+| `src/areas/onboarding.ts` | Onboarding and consent, moved out of the core |
 
 ## Decisions worth knowing
 

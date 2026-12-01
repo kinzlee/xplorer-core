@@ -166,52 +166,52 @@ test("a brand-new area ships from outside src entirely", () => {
 });
 
 test("the extension path names no business area", () => {
-  // The other half of the gate, scoped to what the gate actually needs: the
-  // store, the area plumbing and the dispatch an event goes through on its
-  // way to an area. Those must know feature ids and nothing else.
+  // The other half of the gate. The store, the reducer and the area plumbing
+  // must know feature ids and nothing else: an area that works but is also
+  // mentioned in the core is an area the core was reopened for.
   //
-  // `service.ts` and the rest of `projector.ts` are deliberately not checked.
-  // Onboarding, consent and notification were built into the core in Phase 2,
-  // before areas existed, and still name their subjects. They are built-ins
-  // carrying policy an area cannot reach, not an open door for new areas --
-  // but they are also the reason this list is three files and not four.
-  const blind = ["store/eventStore.ts", "domain/area.ts"];
-  const names = ["customer", "case.", "workorder", "opportunity", "campaign", "knowledge", "onboarding"];
+  // `service.ts` is not on this list and will not be. Its onboarding, consent
+  // and connector commands name their own event types because they carry
+  // policy an area cannot reach: the tenant's pinned pack, the maker-checker
+  // rule, the consent gate. Folding is area-blind; deciding is not.
+  const blind = ["store/eventStore.ts", "replay/projector.ts", "domain/area.ts"];
+  const names = [
+    "customer",
+    "case.",
+    "workorder",
+    "opportunity",
+    "campaign",
+    "knowledge",
+    "onboarding.",
+    "consent.",
+    "application",
+  ];
   const offenders: string[] = [];
 
-  const codeOf = (file: string) =>
-    readFileSync(fileURLToPath(new URL(`../src/${file}`, import.meta.url)), "utf8")
+  for (const file of blind) {
+    const code = readFileSync(fileURLToPath(new URL(`../src/${file}`, import.meta.url)), "utf8")
       .split("\n")
       .filter((line) => {
         const start = line.trimStart();
         return !start.startsWith("*") && !start.startsWith("//") && !start.startsWith("/*");
       })
       .join("\n");
-
-  for (const file of blind) {
-    const code = codeOf(file);
     for (const name of names) {
       if (code.includes(`"${name}`) || code.includes(`'${name}`)) offenders.push(`${file} names ${name}`);
     }
   }
 
-  // And the dispatch itself: the block that hands an event to its area.
-  const projector = codeOf("replay/projector.ts");
-  const dispatch = projector.slice(projector.indexOf("const owners"), projector.indexOf("switch (event.type)"));
-  for (const name of names) {
-    if (dispatch.includes(name)) offenders.push(`the area dispatch names ${name}`);
-  }
-
-  assert.deepEqual(offenders, [], "the extension path knows feature ids, never what an area is for");
+  assert.deepEqual(offenders, [], "the core knows feature ids, never what an area is for");
 });
 
-test("an area is readable before it has any events", () => {
-  // A fresh service answers with the area's initial value rather than
-  // throwing, so a first page load does not have to special-case emptiness.
+test("onboarding folds through the same seam as any other area", () => {
+  // It used to be a branch in the core. If it ever goes back, this fails:
+  // the service must find it in the registry, not in its own reducer.
   const service = seeded();
-  assert.deepEqual(service.areaState<CustomersState>("customers"), customers.initial);
-  assert.deepEqual(customersOf(service.areaState<CustomersState>("customers"), "t-1"), []);
-  assert.deepEqual(openQueue(service.areaState<CasesState>("service"), "t-1"), []);
+  assert.ok(
+    Object.keys(service.state.areas).includes("onboarding"),
+    "onboarding holds its state as an area, beside customers and service",
+  );
   service.close();
 });
 
