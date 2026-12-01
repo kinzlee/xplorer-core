@@ -14,6 +14,8 @@ import { policyOf, validatePack, packRef, type SectorPack } from "../domain/sect
 import type { DocumentRef } from "../domain/evidence.ts";
 import { checkSend, NO_CONSENT, type Channel } from "../domain/notification.ts";
 import type { ConnectorSpec } from "../domain/connector.ts";
+import { AI_ROLE, mayAiWrite } from "../domain/supervision.ts";
+import { supervision, proposalAt, type SupervisionState } from "../areas/supervision.ts";
 import type { Json } from "../domain/canonical.ts";
 import type { Actor, StoredEvent } from "../domain/events.ts";
 
@@ -59,6 +61,26 @@ export class UnpinnedTenantError extends Error {
   }
 }
 
+/** An agent tried to append something that is not a proposal. */
+/**
+ * The areas the service brings itself.
+ *
+ * Exported because a caller replaying a log has to fold through the same set:
+ * a replay that left one out would differ from the service's own state in the
+ * areas map alone, which the Phase 1 gate reads as a divergence.
+ */
+export const BUILT_IN_AREAS: AreaRegistry = {
+  [onboarding.id]: onboarding as Area<never>,
+  [supervision.id]: supervision as Area<never>,
+};
+
+export class AgentMayNotWriteError extends Error {
+  constructor(type: string) {
+    super(`an agent may propose, not append ${type}`);
+    this.name = "AgentMayNotWriteError";
+  }
+}
+
 export class UnknownTenantError extends Error {
   constructor(tenantId: string) {
     super(`no such tenant: ${tenantId}`);
@@ -84,7 +106,7 @@ export class Service {
     this.#store = now ? new EventStore(location, now) : new EventStore(location);
     // Onboarding ships with the service because its commands carry policy
     // that has to agree with its fold. A caller's areas are added to it.
-    this.#areas = { [onboarding.id]: onboarding as Area<never>, ...areas };
+    this.#areas = { ...BUILT_IN_AREAS, ...areas };
     // `replay` seeds each area's initial value before folding, so an empty
     // log and a full one both come back with every area present.
     this.#state = replay(this.#allEvents(), this.#areas);
@@ -108,6 +130,22 @@ export class Service {
     payload: Record<string, Json>,
   ): StoredEvent {
     if (!authorize(actor.roleId, feature)) throw new NotPermittedError(actor.roleId, feature);
+
+    // Every command reaches the log through here, so this is where an agent is
+    // held to proposing. A rule written into each command instead would be a
+    // rule the next command forgets.
+    if (actor.roleId === AI_ROLE && !mayAiWrite(type)) {
+      const refusal = this.#store.append({
+        tenantId,
+        actor,
+        type: "ai.write_refused",
+        subject,
+        payload: { attempted: type },
+      });
+      this.#state = apply(this.#state, refusal, this.#areas);
+      throw new AgentMayNotWriteError(type);
+    }
+
     const event = this.#store.append({ tenantId, actor, type, subject, payload });
     this.#state = apply(this.#state, event, this.#areas);
     return event;
@@ -365,6 +403,75 @@ export class Service {
       kind: "connector",
       id: connectorId,
     }, payload);
+  }
+
+  // ---- supervised agents -------------------------------------------------
+
+  /** An agent asks for an event to be appended. Nothing is appended but the ask. */
+  propose(
+    actor: Actor,
+    tenantId: string,
+    proposalId: string,
+    ask: {
+      skill: string;
+      asks: { type: string; kind: string; id: string };
+      change: Json;
+      rationale: string;
+    },
+  ): StoredEvent {
+    this.#requireTenant(tenantId);
+    return this.#emit(actor, "ai", tenantId, "ai.proposed", { kind: "proposal", id: proposalId }, {
+      skill: ask.skill,
+      asks: { ...ask.asks },
+      change: ask.change,
+      rationale: ask.rationale,
+    });
+  }
+
+  /**
+   * A person decides a proposal, and only then is anything applied.
+   *
+   * The applied event carries the deciding person as its actor and cites the
+   * proposal, so the record shows advice taken by somebody rather than an
+   * agent acting. Approving appends the asked-for event first, so the decision
+   * can name the sequence number it produced.
+   */
+  decideProposal(
+    actor: Actor,
+    tenantId: string,
+    proposalId: string,
+    decision: "approved" | "rejected",
+    reason: string,
+  ): StoredEvent {
+    this.#requireTenant(tenantId);
+    if (actor.roleId === AI_ROLE) throw new AgentMayNotWriteError("ai.proposal_decided");
+    const proposal = proposalAt(this.#supervision(), tenantId, proposalId);
+    if (!proposal) throw new Error(`no such proposal in ${tenantId}: ${proposalId}`);
+    if (proposal.state !== "pending") throw new Error(`proposal ${proposalId} is already ${proposal.state}`);
+
+    let appliedSeq: number | null = null;
+    if (decision === "approved") {
+      const applied = this.#emit(
+        actor,
+        "ai",
+        tenantId,
+        proposal.asks.type,
+        { kind: proposal.asks.kind, id: proposal.asks.id },
+        { ...(proposal.change as Record<string, Json>), viaProposal: proposalId },
+      );
+      appliedSeq = applied.seq;
+    }
+
+    const payload: Record<string, Json> = { decision, reason };
+    if (appliedSeq !== null) payload["appliedSeq"] = appliedSeq;
+    return this.#emit(actor, "ai", tenantId, "ai.proposal_decided", {
+      kind: "proposal",
+      id: proposalId,
+    }, payload);
+  }
+
+  #supervision(): SupervisionState {
+    return (this.#state.areas[supervision.id] ?? supervision.initial) as SupervisionState;
   }
 
   applicationOf(tenantId: string, applicationId: string): Application | undefined {

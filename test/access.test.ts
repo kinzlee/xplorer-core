@@ -8,7 +8,10 @@ import type { Actor } from "../src/domain/events.ts";
 const ADMIN: Actor = { userId: "u-admin", roleId: "admin" };
 
 test("the matrix is the one the prototype carried", () => {
-  assert.equal(ROLE_IDS.length, 10);
+  // Ten from the prototype, plus `agent`: the prototype's AI acted without an
+  // identity, which is what Phase 6 refuses.
+  assert.equal(ROLE_IDS.length, 11);
+  assert.deepEqual(featuresFor("agent"), ["ai"]);
   assert.equal(FEATURE_IDS.length, 17);
   // The two ends of the range, which the capability map reports.
   assert.equal(featuresFor("supervisor").length, 14);

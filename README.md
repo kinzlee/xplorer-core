@@ -7,7 +7,8 @@ Phase 3 makes behaviour configuration: sector packs are published, validated,
 versioned, pinned and diffed, and two tenants differ by their pack alone.
 Phase 4 is the integration spine: an outbox read from the log, delivery with
 degraded mode, replay and reconciliation. Phase 5 makes areas plug-ins, so a
-new one ships without reopening the core.
+new one ships without reopening the core. Phase 6 puts an agent behind the
+approval queue: it may propose, and only a person may apply.
 
 Nothing here is a port of the `xplorer-crm-prototype` repository. That
 repository carries no licence, so none of its code is reusable; the 10 roles
@@ -172,13 +173,48 @@ connector commands name their own event types because they carry policy an
 area cannot reach: the tenant's pinned pack, the maker-checker rule, the
 consent gate. Folding is area-blind; deciding is not.
 
+## The Phase 6 gate
+
+**No AI action reaches a record unapproved.**
+
+```
+after the agent proposes:
+  segment      : null
+  pending      : [ 'p-1 (segment-suggester)' ]
+  direct write : AgentMayNotWriteError
+after a person approves:
+  segment      : high-value
+  written by   : u-gov (ai)
+  cites        : p-1
+```
+
+The prototype had an AI command centre that acted and a breach screen that
+reported afterwards, which makes the breach screen the control. Here the
+control is earlier. An agent wears a role of its own — `agent`, the identity
+the prototype never gave it — reaching only `ai`, and the guard sits in the one
+path every command takes to the log. A rule written into each command instead
+would be a rule the next command forgets.
+
+Approving appends the asked-for event **with the deciding person as its actor**
+and a `viaProposal` reference, so the record shows advice taken by somebody
+rather than an agent acting.
+
+**The gate is an invariant, not a path.** `aiWritesOutsideProposals` walks a
+whole log and must come back with nothing but refusals; `changesWithoutADecider`
+must come back empty. A command added later that forgets the rule fails these
+without anyone having written a test for that command.
+
+Removing the properties fails the right tests: dropping the guard fails 2,
+attributing the applied change to the agent fails 4, letting a proposal be
+decided twice fails 1, and widening what an agent may write fails 1.
+
 ## Running it
 
 Node 24 or newer, and nothing else. No build step: Node runs the TypeScript
 directly, `node:sqlite` is the database and `node:test` is the runner.
 
 ```sh
-npm test        # 67 tests
+npm test        # 76 tests
 npm run gate    # the Phase 1 gate alone
 npx tsc --noEmit
 ```
@@ -207,6 +243,8 @@ tests need no install.
 | `src/domain/area.ts` | The Phase 5 gate: areas as plug-ins, and the registry |
 | `src/areas/customers.ts`, `src/areas/cases.ts` | Two areas built through that seam |
 | `src/areas/onboarding.ts` | Onboarding and consent, moved out of the core |
+| `src/domain/supervision.ts` | The Phase 6 gate: what an agent may write, as a log invariant |
+| `src/areas/supervision.ts` | Proposals, their decisions, and refused attempts |
 
 ## Decisions worth knowing
 
@@ -234,6 +272,11 @@ SQLite is the store here because it runs with no install and makes the
 guarantees testable. The architecture map argues for Postgres in production for
 tenant isolation and reporting; `EventStore` is the seam where that swaps, and
 `schema.sql` is the only file with SQL in it.
+
+The customer portal is not built. The architecture map pairs it with
+supervision in Phase 6, and the trust boundary it needs — a portal actor
+reaching only its own records — is a rule of the same kind as the agent rule
+above, in the same place. It is the next thing to add.
 
 There is no HTTP layer and no authentication. Packs are published through a
 command rather than from a file or a registry, and promotion between

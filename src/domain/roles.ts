@@ -86,6 +86,20 @@ export const ROLES = {
     persona: "Self-service customer",
     features: ["portal"],
   },
+  /**
+   * The agent itself, which the prototype had no identity for.
+   *
+   * Its AI command centre acted without one and a breach screen reported
+   * afterwards, so there was nobody to refuse. An agent wears this and reaches
+   * only `ai`, which is the area it may append a proposal to; `supervision.ts`
+   * refuses it everything else. The `ai` role above is the human who decides
+   * what the agent proposed.
+   */
+  agent: {
+    label: "Supervised agent",
+    persona: "Automated assistant, acting only by proposal",
+    features: ["ai"],
+  },
 } as const satisfies Record<string, Role>;
 
 export type RoleId = keyof typeof ROLES;
