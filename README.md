@@ -1,7 +1,8 @@
 # xplorer-core
 
-Phase 1 of the Xplorer CRM rebuild: tenancy, identity, the role matrix, and an
-append-only event log that replays byte for byte.
+Phases 1 and 2 of the Xplorer CRM rebuild. Phase 1 is tenancy, identity, the
+role matrix and an append-only event log that replays byte for byte. Phase 2 is
+onboarding end to end, and an approval that reconstructs from the log alone.
 
 Nothing here is a port of the `xplorer-crm-prototype` repository. That
 repository carries no licence, so none of its code is reusable; the 10 roles
@@ -36,13 +37,41 @@ Two tests hold it, and they hold different halves:
 Verified by breaking it. Disabling the `user.role_changed` case fails 3 tests
 with both files present, and only 1 with `projector.test.ts` removed.
 
+## The Phase 2 gate
+
+**An approval reconstructs from the log alone.**
+
+`reconstructApproval` takes the events about one application and returns the
+record an audit asks for: who submitted, who decided, when, under which policy,
+on what evidence, and every attempt the policy refused. It reads no projection
+and no table, so it works over a restored backup or an exported stream.
+
+Four properties it holds, each with a test that fails when the property is
+removed:
+
+- **Maker-checker.** A submitter holding a decider role still may not decide
+  their own application. The refusal is appended before it is thrown, because
+  an approval refused for maker-checker is exactly what an audit asks about and
+  a silent refusal would answer with nothing.
+- **Evidence is what the decider could see.** Documents attached after the
+  decision are reported separately, never as evidence for it.
+- **A decision is final.** A decided application cannot be decided again, by
+  anyone, including a supervisor.
+- **A suppressed message is on the record.** Consent and do-not-disturb are one
+  gate at send time, and a message held back is an event, so the history can
+  show what did not go out and why.
+
+Verified by breaking each one: removing the evidence cutoff fails 1 test,
+allowing the maker to check fails 1, and logging suppressed sends as sent fails
+4.
+
 ## Running it
 
 Node 24 or newer, and nothing else. No build step: Node runs the TypeScript
 directly, `node:sqlite` is the database and `node:test` is the runner.
 
 ```sh
-npm test        # 24 tests
+npm test        # 39 tests
 npm run gate    # the Phase 1 gate alone
 npx tsc --noEmit
 ```
@@ -61,6 +90,10 @@ tests need no install.
 | `src/store/eventStore.ts` | Append, read, and `verify` over the hash chain |
 | `src/replay/projector.ts` | `apply` and `replay`: the only way state is built |
 | `src/app/service.ts` | Commands: authorize, append, fold. State changes no other way |
+| `src/domain/onboarding.ts` | The application state machine and the approval policy |
+| `src/domain/evidence.ts` | Documents by digest, never by their bytes |
+| `src/domain/notification.ts` | The one consent and do-not-disturb gate |
+| `src/replay/approvalRecord.ts` | The Phase 2 gate: an approval, from events alone |
 
 ## Decisions worth knowing
 
@@ -89,6 +122,13 @@ guarantees testable. The architecture map argues for Postgres in production for
 tenant isolation and reporting; `EventStore` is the seam where that swaps, and
 `schema.sql` is the only file with SQL in it.
 
-There is no HTTP layer, no authentication, no sector pack loading and no
-approval engine. Those are Phases 2 and 3. The commands here exist to exercise
-the log, not to be the API.
+There is no HTTP layer, no authentication and no sector pack loading. The
+approval policy is one constant rather than a pack a tenant pins, which is
+Phase 3's work; `ApprovalPolicy` is the shape it will load into.
+
+Two asymmetries are deliberate. A role that cannot reach a feature writes
+nothing at all, because a denial that logged would hand an unauthorised caller
+a way to write to the log. A policy refusal against someone who *can* reach the
+feature is logged, because that is a governance event. And document bytes never
+enter the log: it holds the digest, so an approval names exactly the document
+it was taken on and a document swapped afterwards stops matching.
