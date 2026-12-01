@@ -5,6 +5,7 @@ import type { ApplicationState } from "../domain/onboarding.ts";
 import type { DocumentRef } from "../domain/evidence.ts";
 import { NO_CONSENT, type Channel, type ConsentState } from "../domain/notification.ts";
 import type { SectorPack } from "../domain/sectorPack.ts";
+import { healthOf, type ConnectorSpec, type Health } from "../domain/connector.ts";
 
 export interface Tenant {
   readonly id: string;
@@ -73,9 +74,35 @@ export interface State {
    * two tenants on the same version two different things.
    */
   readonly packs: Readonly<Record<string, SectorPack>>;
+  /** Connectors by `tenantId/connectorId`, and what each has delivered. */
+  readonly connectors: Readonly<Record<string, ConnectorRun>>;
 }
 
-export const EMPTY: State = { tenants: {}, users: {}, applications: {}, consents: {}, packs: {} };
+/**
+ * One connector's standing for one tenant.
+ *
+ * `delivered` is held as a sorted list rather than a set so a state stays
+ * comparable by its canonical bytes, which the Phase 1 gate still asserts
+ * over everything here.
+ */
+export interface ConnectorRun {
+  readonly tenantId: string;
+  readonly spec: ConnectorSpec;
+  readonly delivered: readonly number[];
+  readonly attempts: Readonly<Record<string, number>>;
+  readonly consecutiveFailures: number;
+  readonly lastError: string | null;
+  readonly health: Health;
+}
+
+export const EMPTY: State = {
+  tenants: {},
+  users: {},
+  applications: {},
+  consents: {},
+  packs: {},
+  connectors: {},
+};
 
 /** The key a user is held under: tenant first, so a key cannot collide. */
 export function userKey(tenantId: string, userId: string): string {
@@ -89,6 +116,10 @@ export function applicationKey(tenantId: string, applicationId: string): string 
 
 export function consentKey(tenantId: string, customerId: string): string {
   return `${tenantId}/${customerId}`;
+}
+
+export function connectorKey(tenantId: string, connectorId: string): string {
+  return `${tenantId}/${connectorId}`;
 }
 
 /**
@@ -329,6 +360,73 @@ export function apply(state: State, event: StoredEvent): State {
       // than allowed to overwrite the version a tenant already decided under.
       if (state.packs[event.subject.id]) return state;
       return { ...state, packs: { ...state.packs, [event.subject.id]: pack } };
+    }
+
+    case "connector.registered": {
+      const key = connectorKey(event.tenantId, event.subject.id);
+      if (state.connectors[key]) return state;
+      return {
+        ...state,
+        connectors: {
+          ...state.connectors,
+          [key]: {
+            tenantId: event.tenantId,
+            spec: payload["spec"] as unknown as ConnectorSpec,
+            delivered: [],
+            attempts: {},
+            consecutiveFailures: 0,
+            lastError: null,
+            health: "healthy",
+          },
+        },
+      };
+    }
+
+    case "delivery.succeeded": {
+      const key = connectorKey(event.tenantId, event.subject.id);
+      const run = state.connectors[key];
+      if (!run) return state;
+      const seq = Number(payload["forSeq"]);
+      // Delivering twice is not an error, and must not count twice: the
+      // dispatcher may retry an attempt whose acknowledgement was lost.
+      const delivered = run.delivered.includes(seq)
+        ? run.delivered
+        : [...run.delivered, seq].sort((a, b) => a - b);
+      return {
+        ...state,
+        connectors: {
+          ...state.connectors,
+          [key]: {
+            ...run,
+            delivered,
+            attempts: { ...run.attempts, [String(seq)]: (run.attempts[String(seq)] ?? 0) + 1 },
+            consecutiveFailures: 0,
+            lastError: null,
+            health: "healthy",
+          },
+        },
+      };
+    }
+
+    case "delivery.failed": {
+      const key = connectorKey(event.tenantId, event.subject.id);
+      const run = state.connectors[key];
+      if (!run) return state;
+      const seq = Number(payload["forSeq"]);
+      const consecutiveFailures = run.consecutiveFailures + 1;
+      return {
+        ...state,
+        connectors: {
+          ...state.connectors,
+          [key]: {
+            ...run,
+            attempts: { ...run.attempts, [String(seq)]: (run.attempts[String(seq)] ?? 0) + 1 },
+            consecutiveFailures,
+            lastError: String(payload["error"] ?? ""),
+            health: healthOf(consecutiveFailures),
+          },
+        },
+      };
     }
 
     default:

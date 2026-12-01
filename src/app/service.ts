@@ -15,6 +15,7 @@ import { checkDecision, canMove } from "../domain/onboarding.ts";
 import { policyOf, validatePack, packRef, type SectorPack } from "../domain/sectorPack.ts";
 import type { DocumentRef } from "../domain/evidence.ts";
 import { checkSend, NO_CONSENT, type Channel } from "../domain/notification.ts";
+import type { ConnectorSpec } from "../domain/connector.ts";
 import type { Json } from "../domain/canonical.ts";
 import type { Actor, StoredEvent } from "../domain/events.ts";
 
@@ -327,6 +328,39 @@ export class Service {
       throw new UnpinnedTenantError(tenantId, ref);
     }
     return pack;
+  }
+
+  // ---- connectors --------------------------------------------------------
+
+  registerConnector(actor: Actor, tenantId: string, spec: ConnectorSpec): StoredEvent {
+    this.#requireTenant(tenantId);
+    return this.#emit(actor, "integration", tenantId, "connector.registered", {
+      kind: "connector",
+      id: spec.id,
+    }, { spec: { ...spec, deliverTypes: [...spec.deliverTypes] } as unknown as Json });
+  }
+
+  /**
+   * Record what happened to one delivery. `error` null means it landed.
+   *
+   * Written by the dispatcher rather than by a handler, because the outcome is
+   * only known after the far side answers, and both outcomes are events: a
+   * failure that left no trace would make a degraded connector look idle.
+   */
+  recordDelivery(
+    actor: Actor,
+    tenantId: string,
+    connectorId: string,
+    forSeq: number,
+    error: string | null,
+  ): StoredEvent {
+    const type = error === null ? "delivery.succeeded" : "delivery.failed";
+    const payload: Record<string, Json> = { forSeq };
+    if (error !== null) payload["error"] = error;
+    return this.#emit(actor, "integration", tenantId, type, {
+      kind: "connector",
+      id: connectorId,
+    }, payload);
   }
 
   applicationOf(tenantId: string, applicationId: string): Application | undefined {

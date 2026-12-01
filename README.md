@@ -5,6 +5,8 @@ role matrix and an append-only event log that replays byte for byte. Phase 2 is
 onboarding end to end, and an approval that reconstructs from the log alone.
 Phase 3 makes behaviour configuration: sector packs are published, validated,
 versioned, pinned and diffed, and two tenants differ by their pack alone.
+Phase 4 is the integration spine: an outbox read from the log, delivery with
+degraded mode, replay and reconciliation.
 
 Nothing here is a port of the `xplorer-crm-prototype` repository. That
 repository carries no licence, so none of its code is reusable; the 10 roles
@@ -99,13 +101,51 @@ Three properties hold the rest:
 - **An invalid pack never reaches the log**, and validation reports every
   problem at once rather than the first.
 
+## The Phase 4 gate
+
+**A connector outage loses no write.**
+
+```
+--- connector down ---
+  owed            : 4
+  far side has    : 0
+  health          : degraded (3 consecutive failures)
+  wrote during outage, now owed: 6
+--- connector back ---
+  delivered       : 6 in order [3,6,7,10,14,17]
+  owed now        : 0
+  drain again     : {"attempted":0,"delivered":0,"failed":0}
+```
+
+**There is no outbox table.** The obvious shape is a queue a dispatcher marks
+off, but that is a second source of truth, and the failure it exists to
+prevent — a write that reaches nobody — is what a table drifting from the log
+looks like. So what is owed is a reading: the types a connector registered
+for, minus what it has delivered, recomputed on every drain. A restore of the
+log restores the outbox with it, which `what is owed survives a restart` pins.
+
+Four properties, each with a test that fails when it is removed:
+
+- **A drain stops at the first failure.** A system of record taking events in
+  order would otherwise be handed a gap, and a gap is harder to find than a
+  backlog.
+- **Both outcomes are events.** A failure that left no trace would make a
+  degraded connector look idle.
+- **Delivery is at-least-once, never twice from a clean run.** `seq` rides on
+  every delivery so the far side can be idempotent; a second drain sends
+  nothing.
+- **One success clears the failure run**, so a connector that recovers is not
+  reported degraded for ever.
+
+Removing them fails 2, 1, 2 and 4 tests respectively.
+
 ## Running it
 
 Node 24 or newer, and nothing else. No build step: Node runs the TypeScript
 directly, `node:sqlite` is the database and `node:test` is the runner.
 
 ```sh
-npm test        # 49 tests
+npm test        # 57 tests
 npm run gate    # the Phase 1 gate alone
 npx tsc --noEmit
 ```
@@ -129,6 +169,8 @@ tests need no install.
 | `src/domain/notification.ts` | The one consent and do-not-disturb gate |
 | `src/replay/approvalRecord.ts` | The Phase 2 gate: an approval, from events alone |
 | `src/domain/sectorPack.ts` | Packs: the shape, validation, the policy they impose, the diff |
+| `src/domain/connector.ts` | Connectors, degraded mode, and reconciliation |
+| `src/app/dispatcher.ts` | The Phase 4 gate: what is owed, read from the log |
 
 ## Decisions worth knowing
 
@@ -161,6 +203,11 @@ There is no HTTP layer and no authentication. Packs are published through a
 command rather than from a file or a registry, and promotion between
 environments is not modelled: `sector.pack_published` is the event a promotion
 pipeline would emit.
+
+The dispatcher is driven by a caller rather than by a scheduler, and retries
+have no backoff: `drain` is the unit a timer or a worker would call. Delivery
+events share the tenant's stream, so a busy connector lengthens it; a
+production store would partition them.
 
 Two asymmetries are deliberate. A role that cannot reach a feature writes
 nothing at all, because a denial that logged would hand an unauthorised caller
