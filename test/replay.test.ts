@@ -9,6 +9,7 @@ import { canonical } from "../src/domain/canonical.ts";
 import { replay } from "../src/replay/projector.ts";
 import { ROLE_IDS } from "../src/domain/roles.ts";
 import type { Actor } from "../src/domain/events.ts";
+import { INSURANCE, INSURANCE_NEXT, BANKING } from "./packs.ts";
 
 /**
  * The Phase 1 gate: a write is logged, and replays byte for byte.
@@ -24,6 +25,8 @@ const ADMIN: Actor = { userId: "u-admin", roleId: "admin" };
 
 test("a tenant and its users replay byte for byte", () => {
   const service = new Service();
+  service.publishPack(ADMIN, INSURANCE);
+  service.publishPack(ADMIN, INSURANCE_NEXT);
   service.createTenant(ADMIN, "t-acme", "Acme Insurance", "insurance@1.0.0");
   service.inviteUser(ADMIN, "t-acme", "u-1", "ada@acme.test", "commercial");
   service.inviteUser(ADMIN, "t-acme", "u-2", "bola@acme.test", "service");
@@ -83,8 +86,12 @@ test("any order of commands replays to the same bytes", () => {
       return random % bound;
     };
 
-    service.createTenant(ADMIN, "t-1", "One", "pack@1.0.0");
-    service.createTenant(ADMIN, "t-2", "Two", "pack@1.0.0");
+    service.publishPack(ADMIN, INSURANCE);
+    service.publishPack(ADMIN, INSURANCE_NEXT);
+    service.publishPack(ADMIN, BANKING);
+    const packs = ["insurance@1.0.0", "insurance@1.1.0", "banking@2.0.0"];
+    service.createTenant(ADMIN, "t-1", "One", "insurance@1.0.0");
+    service.createTenant(ADMIN, "t-2", "Two", "insurance@1.0.0");
     const users: { tenantId: string; userId: string }[] = [];
 
     for (let i = 0; i < 60; i++) {
@@ -103,7 +110,7 @@ test("any order of commands replays to the same bytes", () => {
         } else if (pick === 3) {
           service.renameTenant(ADMIN, tenantId, `Name ${i}`);
         } else {
-          service.pinSectorPack(ADMIN, tenantId, `pack@1.${i}.0`);
+          service.pinSectorPack(ADMIN, tenantId, packs[next(packs.length)]!);
         }
       }
     }

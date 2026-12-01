@@ -4,6 +4,7 @@ import type { RoleId } from "../domain/roles.ts";
 import type { ApplicationState } from "../domain/onboarding.ts";
 import type { DocumentRef } from "../domain/evidence.ts";
 import { NO_CONSENT, type Channel, type ConsentState } from "../domain/notification.ts";
+import type { SectorPack } from "../domain/sectorPack.ts";
 
 export interface Tenant {
   readonly id: string;
@@ -64,9 +65,17 @@ export interface State {
   readonly users: Readonly<Record<string, User>>;
   readonly applications: Readonly<Record<string, Application>>;
   readonly consents: Readonly<Record<string, CustomerConsent>>;
+  /**
+   * Published packs, by `id@version`.
+   *
+   * Organisation-wide rather than tenant-scoped: a pack is published once and
+   * pinned by any number of tenants, so holding a copy per tenant would make
+   * two tenants on the same version two different things.
+   */
+  readonly packs: Readonly<Record<string, SectorPack>>;
 }
 
-export const EMPTY: State = { tenants: {}, users: {}, applications: {}, consents: {} };
+export const EMPTY: State = { tenants: {}, users: {}, applications: {}, consents: {}, packs: {} };
 
 /** The key a user is held under: tenant first, so a key cannot collide. */
 export function userKey(tenantId: string, userId: string): string {
@@ -312,6 +321,14 @@ export function apply(state: State, event: StoredEvent): State {
         ...state,
         consents: { ...state.consents, [key]: { ...current, dnd: payload["dnd"] === true } },
       };
+    }
+
+    case "sector.pack_published": {
+      const pack = payload["pack"] as unknown as SectorPack;
+      // Published once: a second publish of the same ref is ignored rather
+      // than allowed to overwrite the version a tenant already decided under.
+      if (state.packs[event.subject.id]) return state;
+      return { ...state, packs: { ...state.packs, [event.subject.id]: pack } };
     }
 
     default:

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { Service } from "../src/app/service.ts";
 import { userKey } from "../src/replay/projector.ts";
 import type { Actor } from "../src/domain/events.ts";
+import { INSURANCE, INSURANCE_NEXT } from "./packs.ts";
 
 /**
  * What each event type does to the state, asserted against written-out values.
@@ -19,6 +20,8 @@ const ADMIN: Actor = { userId: "u-admin", roleId: "admin" };
 
 function seeded() {
   const service = new Service();
+  service.publishPack(ADMIN, INSURANCE);
+  service.publishPack(ADMIN, INSURANCE_NEXT);
   service.createTenant(ADMIN, "t-1", "Acme", "insurance@1.0.0");
   service.inviteUser(ADMIN, "t-1", "u-1", "ada@acme.test", "commercial");
   return service;
@@ -43,9 +46,9 @@ test("tenant.renamed changes the name and nothing else", () => {
 
 test("tenant.pack_pinned changes the pack and nothing else", () => {
   const service = seeded();
-  service.pinSectorPack(ADMIN, "t-1", "insurance@2.0.0");
+  service.pinSectorPack(ADMIN, "t-1", "insurance@1.1.0");
   const tenant = service.state.tenants["t-1"];
-  assert.equal(tenant?.sectorPack, "insurance@2.0.0");
+  assert.equal(tenant?.sectorPack, "insurance@1.1.0");
   assert.equal(tenant?.name, "Acme");
   service.close();
 });
@@ -81,7 +84,7 @@ test("every command this service exposes changes the state it claims to", () => 
   const service = seeded();
   const moves: [string, () => void][] = [
     ["renameTenant", () => service.renameTenant(ADMIN, "t-1", "Renamed")],
-    ["pinSectorPack", () => service.pinSectorPack(ADMIN, "t-1", "pack@9.0.0")],
+    ["pinSectorPack", () => service.pinSectorPack(ADMIN, "t-1", "insurance@1.1.0")],
     ["changeUserRole", () => service.changeUserRole(ADMIN, "t-1", "u-1", "compliance")],
     ["deactivateUser", () => service.deactivateUser(ADMIN, "t-1", "u-1")],
     ["inviteUser", () => service.inviteUser(ADMIN, "t-1", "u-2", "b@acme.test", "service")],

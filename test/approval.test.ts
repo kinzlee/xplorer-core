@@ -10,6 +10,7 @@ import { digestOf, matchesDigest } from "../src/domain/evidence.ts";
 import { canonical } from "../src/domain/canonical.ts";
 import type { Actor } from "../src/domain/events.ts";
 import type { DocumentRef } from "../src/domain/evidence.ts";
+import { INSURANCE } from "./packs.ts";
 
 /**
  * The Phase 2 gate: an approval reconstructs from the log alone.
@@ -35,6 +36,7 @@ function docRef(id: string, kind: string, content: string): DocumentRef {
 
 function seeded(file?: string) {
   const service = file ? new Service(file) : new Service();
+  service.publishPack(ADMIN, INSURANCE);
   service.createTenant(ADMIN, "t-1", "Acme", "insurance@1.0.0");
   service.startApplication(MAKER, "t-1", "app-1", "Ada Okafor");
   service.attachDocument(MAKER, "t-1", "app-1", docRef("d-1", "passport", PASSPORT));
@@ -60,7 +62,7 @@ test("a full approval reconstructs from the events about it", () => {
   assert.equal(record.decidedRole, "compliance");
   assert.equal(record.decision, "approved");
   assert.equal(record.reason, "Documents match the applicant");
-  assert.equal(record.policyId, "onboarding.kyc@1");
+  assert.equal(record.policyId, "insurance@1.0.0");
   assert.equal(record.makerCheckerHeld, true);
   assert.deepEqual(record.evidence.map((doc) => doc.id), ["d-1", "d-2"]);
   assert.ok(record.decidedAt && record.submittedAt && record.activatedAt);
@@ -144,8 +146,9 @@ test("a role that cannot reach approvals writes nothing at all", () => {
   service.close();
 });
 
-test("too few documents is refused by the policy", () => {
+test("a missing document kind is refused by the policy", () => {
   const service = new Service();
+  service.publishPack(ADMIN, INSURANCE);
   service.createTenant(ADMIN, "t-1", "Acme", "insurance@1.0.0");
   service.startApplication(MAKER, "t-1", "app-2", "Bola Eze");
   service.attachDocument(MAKER, "t-1", "app-2", docRef("d-9", "passport", PASSPORT));
@@ -154,9 +157,8 @@ test("too few documents is refused by the policy", () => {
   assert.throws(() => service.decide(CHECKER, "t-1", "app-2", "approved", "ok"), PolicyRefusedError);
   const record = reconstructApproval(service.store.readSubject("t-1", "application", "app-2"));
   assert.deepEqual(record?.refusedAttempts[0]?.refusal, {
-    kind: "not_enough_documents",
-    held: 1,
-    required: 2,
+    kind: "missing_documents",
+    missing: ["utility_bill"],
   });
   service.close();
 });

@@ -1,8 +1,10 @@
 # xplorer-core
 
-Phases 1 and 2 of the Xplorer CRM rebuild. Phase 1 is tenancy, identity, the
+Phases 1 to 3 of the Xplorer CRM rebuild. Phase 1 is tenancy, identity, the
 role matrix and an append-only event log that replays byte for byte. Phase 2 is
 onboarding end to end, and an approval that reconstructs from the log alone.
+Phase 3 makes behaviour configuration: sector packs are published, validated,
+versioned, pinned and diffed, and two tenants differ by their pack alone.
 
 Nothing here is a port of the `xplorer-crm-prototype` repository. That
 repository carries no licence, so none of its code is reusable; the 10 roles
@@ -65,13 +67,45 @@ Verified by breaking each one: removing the evidence cutoff fails 1 test,
 allowing the maker to check fails 1, and logging suppressed sends as sent fails
 4.
 
+## The Phase 3 gate
+
+**A second tenant runs on a different pack, with no code change.**
+
+The same command sequence against two tenants, one pinned to
+`insurance@1.0.0` and one to `banking@2.0.0`:
+
+```
+insurance + compliance : approved
+banking   + compliance : role_may_not_decide
+banking   + supervisor : missing_documents ["bvn"]
+```
+
+Both differences come from the pack: banking lets only a supervisor decide and
+asks for a BVN. Nothing in `src/` knows either sector exists.
+
+That last claim is itself a test. `nothing in src branches on a tenant or a
+pack by name` walks every source file and fails on a string literal naming a
+sector or a tenant, because different behaviour proves nothing if the
+difference is written into the code. Hard-coding the policy back into `decide`
+fails 5 tests, that guard among them.
+
+Three properties hold the rest:
+
+- **A published version is never edited.** Changing behaviour means publishing
+  a new version and pinning it, so a decision taken last year still names a
+  pack whose content has not moved.
+- **An approval is read under the pack it was taken under.** Pinning a new
+  version leaves every past record byte for byte identical.
+- **An invalid pack never reaches the log**, and validation reports every
+  problem at once rather than the first.
+
 ## Running it
 
 Node 24 or newer, and nothing else. No build step: Node runs the TypeScript
 directly, `node:sqlite` is the database and `node:test` is the runner.
 
 ```sh
-npm test        # 39 tests
+npm test        # 49 tests
 npm run gate    # the Phase 1 gate alone
 npx tsc --noEmit
 ```
@@ -94,6 +128,7 @@ tests need no install.
 | `src/domain/evidence.ts` | Documents by digest, never by their bytes |
 | `src/domain/notification.ts` | The one consent and do-not-disturb gate |
 | `src/replay/approvalRecord.ts` | The Phase 2 gate: an approval, from events alone |
+| `src/domain/sectorPack.ts` | Packs: the shape, validation, the policy they impose, the diff |
 
 ## Decisions worth knowing
 
@@ -122,9 +157,10 @@ guarantees testable. The architecture map argues for Postgres in production for
 tenant isolation and reporting; `EventStore` is the seam where that swaps, and
 `schema.sql` is the only file with SQL in it.
 
-There is no HTTP layer, no authentication and no sector pack loading. The
-approval policy is one constant rather than a pack a tenant pins, which is
-Phase 3's work; `ApprovalPolicy` is the shape it will load into.
+There is no HTTP layer and no authentication. Packs are published through a
+command rather than from a file or a registry, and promotion between
+environments is not modelled: `sector.pack_published` is the event a promotion
+pipeline would emit.
 
 Two asymmetries are deliberate. A role that cannot reach a feature writes
 nothing at all, because a denial that logged would hand an unauthorised caller

@@ -11,7 +11,8 @@ import {
   type User,
 } from "../replay/projector.ts";
 import { authorize, isRoleId, type FeatureId, type RoleId } from "../domain/roles.ts";
-import { checkDecision, ONBOARDING_POLICY, canMove } from "../domain/onboarding.ts";
+import { checkDecision, canMove } from "../domain/onboarding.ts";
+import { policyOf, validatePack, packRef, type SectorPack } from "../domain/sectorPack.ts";
 import type { DocumentRef } from "../domain/evidence.ts";
 import { checkSend, NO_CONSENT, type Channel } from "../domain/notification.ts";
 import type { Json } from "../domain/canonical.ts";
@@ -39,6 +40,23 @@ export class PolicyRefusedError extends Error {
     super(`policy refused the decision: ${JSON.stringify(refusal)}`);
     this.name = "PolicyRefusedError";
     this.refusal = refusal;
+  }
+}
+
+export class InvalidPackError extends Error {
+  readonly problems: readonly string[];
+  constructor(problems: readonly string[]) {
+    super(`the pack does not validate: ${problems.join("; ")}`);
+    this.name = "InvalidPackError";
+    this.problems = problems;
+  }
+}
+
+/** A tenant whose pinned pack is missing or was never published. */
+export class UnpinnedTenantError extends Error {
+  constructor(tenantId: string, ref: string) {
+    super(`tenant ${tenantId} pins ${ref}, which is not published`);
+    this.name = "UnpinnedTenantError";
   }
 }
 
@@ -102,8 +120,10 @@ export class Service {
     return this.#emit(actor, "tenant", tenantId, "tenant.renamed", { kind: "tenant", id: tenantId }, { name });
   }
 
+  /** Pin a tenant to a published pack version. An unpublished ref is refused. */
   pinSectorPack(actor: Actor, tenantId: string, sectorPack: string): StoredEvent {
     this.#requireTenant(tenantId);
+    if (!this.#state.packs[sectorPack]) throw new UnpinnedTenantError(tenantId, sectorPack);
     return this.#emit(actor, "sectors", tenantId, "tenant.pack_pinned", { kind: "tenant", id: tenantId }, {
       sectorPack,
     });
@@ -179,12 +199,16 @@ export class Service {
     const application = this.#requireApplication(tenantId, applicationId);
     if (!authorize(actor.roleId, "approvals")) throw new NotPermittedError(actor.roleId, "approvals");
 
+    // The policy is the tenant's pinned pack, resolved per request. Nothing
+    // here knows which tenant it is serving, which is what lets a second
+    // tenant behave differently with no code change.
+    const policy = policyOf(this.#packOf(tenantId));
     const refusal = checkDecision(
-      ONBOARDING_POLICY,
+      policy,
       {
         state: application.state,
         submittedBy: application.submittedBy,
-        documentIds: application.documents.map((doc) => doc.id),
+        documentKinds: application.documents.map((doc) => doc.kind),
       },
       actor,
       decision,
@@ -193,14 +217,14 @@ export class Service {
       this.#emit(actor, "approvals", tenantId, "onboarding.decision_refused", {
         kind: "application",
         id: applicationId,
-      }, { refusal: { ...refusal }, attempted: decision, policyId: ONBOARDING_POLICY.id });
+      }, { refusal: { ...refusal }, attempted: decision, policyId: policy.id });
       throw new PolicyRefusedError({ ...refusal });
     }
 
     return this.#emit(actor, "approvals", tenantId, "onboarding.decided", {
       kind: "application",
       id: applicationId,
-    }, { decision, reason, policyId: ONBOARDING_POLICY.id });
+    }, { decision, reason, policyId: policy.id });
   }
 
   activate(actor: Actor, tenantId: string, applicationId: string): StoredEvent {
@@ -268,6 +292,41 @@ export class Service {
     const payload: Record<string, Json> = { channel, template, kind };
     if (refusal) payload["reason"] = { ...refusal };
     return this.#emit(actor, "onboarding", tenantId, type, { kind: "customer", id: customerId }, payload);
+  }
+
+  // ---- sector packs ------------------------------------------------------
+
+  /**
+   * Publish a pack version. Published once, never edited.
+   *
+   * A pack that does not validate is refused before it reaches the log: an
+   * invalid pack in the log would be a version a tenant could pin.
+   */
+  publishPack(actor: Actor, pack: SectorPack): StoredEvent {
+    const problems = validatePack(pack);
+    if (problems.length > 0) throw new InvalidPackError(problems.map((p) => `${p.at}: ${p.says}`));
+    const ref = packRef(pack);
+    if (this.#state.packs[ref]) throw new Error(`${ref} is already published; publish a new version`);
+    // Packs are organisation-wide, so they are written to the publishing
+    // tenant's stream and read by ref, not scoped to one tenant's data.
+    return this.#emit(actor, "sectors", pack.id, "sector.pack_published", {
+      kind: "pack",
+      id: ref,
+    }, { pack: { ...pack } as unknown as Json });
+  }
+
+  packOf(tenantId: string): SectorPack | undefined {
+    const ref = this.#state.tenants[tenantId]?.sectorPack;
+    return ref ? this.#state.packs[ref] : undefined;
+  }
+
+  #packOf(tenantId: string): SectorPack {
+    const pack = this.packOf(tenantId);
+    if (!pack) {
+      const ref = this.#state.tenants[tenantId]?.sectorPack ?? "(none)";
+      throw new UnpinnedTenantError(tenantId, ref);
+    }
+    return pack;
   }
 
   applicationOf(tenantId: string, applicationId: string): Application | undefined {

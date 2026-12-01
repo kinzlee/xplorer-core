@@ -32,24 +32,24 @@ export function canMove(from: ApplicationState, to: ApplicationState): boolean {
  * policy a past decision was taken under.
  */
 export interface ApprovalPolicy {
+  /** The pack and version this policy came from, as `insurance@1.0.0`. */
   readonly id: string;
   readonly deciderRoles: readonly RoleId[];
   readonly makerMayCheck: boolean;
-  readonly minimumDocuments: number;
+  /**
+   * The document kinds that must be attached before a decision.
+   *
+   * Kinds rather than a count: two passports are not a passport and a utility
+   * bill, and a sector that wants a BVN wants that document, not a third one.
+   */
+  readonly requiredDocumentKinds: readonly string[];
 }
-
-export const ONBOARDING_POLICY: ApprovalPolicy = {
-  id: "onboarding.kyc@1",
-  deciderRoles: ["compliance", "supervisor"],
-  makerMayCheck: false,
-  minimumDocuments: 2,
-};
 
 export type Refusal =
   | { readonly kind: "wrong_state"; readonly from: ApplicationState; readonly to: ApplicationState }
   | { readonly kind: "role_may_not_decide"; readonly role: RoleId }
   | { readonly kind: "maker_may_not_check"; readonly userId: string }
-  | { readonly kind: "not_enough_documents"; readonly held: number; readonly required: number };
+  | { readonly kind: "missing_documents"; readonly missing: readonly string[] };
 
 /**
  * Whether this actor may decide this application, and why not when they may not.
@@ -60,7 +60,11 @@ export type Refusal =
  */
 export function checkDecision(
   policy: ApprovalPolicy,
-  application: { state: ApplicationState; submittedBy: string | null; documentIds: readonly string[] },
+  application: {
+    state: ApplicationState;
+    submittedBy: string | null;
+    documentKinds: readonly string[];
+  },
   decider: { userId: string; roleId: RoleId },
   to: "approved" | "rejected",
 ): Refusal | null {
@@ -73,12 +77,8 @@ export function checkDecision(
   if (!policy.makerMayCheck && application.submittedBy === decider.userId) {
     return { kind: "maker_may_not_check", userId: decider.userId };
   }
-  if (application.documentIds.length < policy.minimumDocuments) {
-    return {
-      kind: "not_enough_documents",
-      held: application.documentIds.length,
-      required: policy.minimumDocuments,
-    };
-  }
+  const held = new Set(application.documentKinds);
+  const missing = policy.requiredDocumentKinds.filter((kind) => !held.has(kind));
+  if (missing.length > 0) return { kind: "missing_documents", missing };
   return null;
 }
